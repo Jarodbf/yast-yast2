@@ -55,7 +55,9 @@ module Yast
       # <internal-id>        <service name>
       netconfig:       "network",
       network_manager: "NetworkManager",
-      wicked:          "wicked"
+      wicked:          "wicked",
+      # Debian port: ifupdown (/etc/network/interfaces)
+      ifupdown:        "networking"
     }.freeze
 
     # network backend identification to its rpm package name mapping
@@ -63,10 +65,12 @@ module Yast
       # <internal-id>        <service name>
       netconfig:       "sysconfig-network",
       network_manager: "NetworkManager",
-      wicked:          "wicked"
+      wicked:          "wicked",
+      ifupdown:        "ifupdown"
     }.freeze
 
-    DEFAULT_BACKEND = :wicked
+    # Debian port: ifupdown is the default network configuration on Debian
+    DEFAULT_BACKEND = :ifupdown
 
     include Yast::Logger
 
@@ -151,6 +155,13 @@ module Yast
 
     alias_method :is_wicked, :wicked?
 
+    # Debian port: checks if the configuration is managed by ifupdown
+    def ifupdown?
+      cached_service?(:ifupdown)
+    end
+
+    alias_method :is_ifupdown, :ifupdown?
+
     def disabled?
       cached_service?(nil)
     end
@@ -214,9 +225,43 @@ module Yast
       else
         service = Yast2::Systemd::Service.find("network")
         backend = BACKENDS.invert[service.name] if service
+        backend ||= debian_backend_in_use
       end
 
       backend
+    end
+
+    # Debian port: there is no network.service alias on Debian.
+    #
+    # NetworkManager is the backend when its service is enabled and ifupdown
+    # does not configure any interface besides lo (NetworkManager leaves the
+    # interfaces of /etc/network/interfaces alone). Otherwise ifupdown is the
+    # backend when it is installed. This also works without a running
+    # systemd (containers, chroots).
+    #
+    # @return [Symbol, nil]
+    def debian_backend_in_use
+      nm = Yast2::Systemd::Service.find("NetworkManager")
+      ifupdown = backend_available?(:ifupdown)
+      backend = if nm&.enabled? && !(ifupdown && ifupdown_configures_interfaces?)
+        :network_manager
+      elsif ifupdown
+        :ifupdown
+      end
+      log.info "Debian backend detection: NetworkManager enabled=#{nm&.enabled?.inspect}, " \
+               "ifupdown installed=#{ifupdown} -> #{backend.inspect}"
+      backend
+    end
+
+    # Whether /etc/network/interfaces (or the files it sources) has an
+    # "iface" stanza for an interface other than lo
+    def ifupdown_configures_interfaces?
+      files = ["/etc/network/interfaces"] + Dir.glob("/etc/network/interfaces.d/*")
+      files.any? do |f|
+        File.file?(f) && File.foreach(f).any? { |l| l =~ /^\s*iface\s+(\S+)/ && Regexp.last_match(1) != "lo" }
+      end
+    rescue SystemCallError
+      false
     end
 
     # Initialize module data
@@ -480,6 +525,7 @@ module Yast
     publish function: :is_network_manager, type: "boolean ()"
     publish function: :is_netconfig, type: "boolean ()"
     publish function: :is_wicked, type: "boolean ()"
+    publish function: :is_ifupdown, type: "boolean ()"
     publish function: :is_disabled, type: "boolean ()"
     publish function: :use_network_manager, type: "void ()"
     publish function: :use_netconfig, type: "void ()"
