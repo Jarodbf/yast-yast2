@@ -26,30 +26,46 @@
 #    Michal Svec <msvec@suse.cz>
 # Flags:  Stable
 #
-# $Id$
-#
-# The documentation is maintained at
-# <a href="../index.html">.../docs/index.html</a>.
+# Debian 12 port: this module no longer uses libzypp (Pkg) nor rpm.
+# Queries go to dpkg-query / apt-cache, changes to apt-get. SUSE package
+# names used by YaST modules are translated to Debian names (DEBIAN_NAMES).
+# The public API (published functions) is unchanged.
 require "yast"
-require "yast2/execute"
 require "shellwords"
 
 module Yast
   class PackageSystemClass < Module
     include Yast::Logger
 
+    # SUSE package name => Debian package name (nil: no Debian equivalent,
+    # the package is then reported as neither installed nor available).
+    DEBIAN_NAMES = {
+      "NetworkManager"   => "network-manager",
+      "wpa_supplicant"   => "wpasupplicant",
+      "wicked"           => nil,
+      "sysconfig"        => nil,
+      "sysconfig-netconfig" => nil,
+      "kvm"              => "qemu-system-x86",
+      "qemu"             => "qemu-system-x86",
+      "xen"              => "xen-hypervisor-common",
+      "ndiswrapper"      => nil,
+      "dhcp-client"      => "isc-dhcp-client",
+      "iputils"          => "iputils-ping",
+      "net-tools-deprecated" => "net-tools",
+      "openssh"          => "openssh-server",
+      "xorg-x11-Xvnc"    => "tigervnc-standalone-server",
+      "gpg2"             => "gpg"
+    }.freeze
+
+    APT_ENV = "DEBIAN_FRONTEND=noninteractive LC_ALL=C".freeze
+
     def main
-      Yast.import "Pkg"
       textdomain "base"
 
-      Yast.import "Kernel"
       Yast.import "Mode"
-      Yast.import "PackageCallbacks"
-      Yast.import "PackageLock"
       Yast.import "Report"
       Yast.import "Stage"
       Yast.import "CommandLine"
-      Yast.import "Installation"
 
       # Was last operation canceled?
       #
@@ -60,276 +76,76 @@ module Yast
       # PackageSystem::* functions
       @last_op_canceled = false
 
-      # Has Pkg::TargetInit run?
-      @target_initialized = false
+      # "apt-get update" already run in this session?
+      @apt_updated = false
 
       Yast.include self, "packages/common.rb"
-
-      @_rpm_query_binary_initialized = false
-      @_rpm_query_binary = "/usr/bin/rpm"
     end
 
-    # Ensure that Pkg:: calls work.
-    # This may become superfluous.
+    # Translate a SUSE package name into the Debian one.
+    # @return [String, nil] nil when the package has no Debian equivalent
+    def debian_name(package)
+      return package unless DEBIAN_NAMES.key?(package)
+
+      DEBIAN_NAMES[package]
+    end
+
+    # Kept for API compatibility: there is no libzypp target to initialize.
     def EnsureTargetInit
-      # do not initialize the target system in the first installation stage when
-      # running in instsys, there is no RPM DB in the RAM disk image (bnc#742420)
-      if Stage.initial && !Mode.live_installation
-        Builtins.y2milestone(
-          "Skipping target initialization in first stage installation"
-        )
-        return
-      end
-
-      PackageLock.Check
-      # always initizalize target, it should be cheap according to #45356
-      @target_initialized = Pkg.TargetInit(Installation.destdir, false)
-
       nil
     end
 
-    # Ensure that Pkg:: calls working with the installation sources work
+    # Kept for API compatibility: apt sources need no initialization.
     def EnsureSourceInit
-      PackageLock.Check
-
-      # no repository present (not even a disabled one)
-      if Pkg.SourceGetCurrent(false).empty?
-        # this way, if somebody closed the cache outside of Package
-        # (typically in installation), we will reinitialize
-        # it's cheap if cache is already initialized
-        Pkg.SourceStartCache(true)
-        return
-      end
-
-      if !@target_initialized
-        # make sure we have the RPM keys imported
-        EnsureTargetInit()
-      end
-
-      # at least one enabled repository?
-      if Pkg.SourceGetCurrent(true).empty?
-        # all repositories are disabled or no repository defined
-        Builtins.y2warning("No package repository available")
-      end
-
       nil
     end
 
     def DoInstall(packages)
-      packages = deep_copy(packages)
-      DoInstallAndRemove(packages, [])
+      DoInstallAndRemove(deep_copy(packages), [])
     end
 
     def DoRemove(packages)
-      packages = deep_copy(packages)
-      DoInstallAndRemove([], packages)
+      DoInstallAndRemove([], deep_copy(packages))
     end
 
-    def SelectPackages(toinstall, toremove)
-      toinstall = deep_copy(toinstall)
-      toremove = deep_copy(toremove)
-      ok = true
-
-      Builtins.foreach(toinstall) do |p|
-        if ok == true && (Pkg.PkgInstall(p) != true)
-          Builtins.y2error("Package %1 install failed: %2", p, Pkg.LastError)
-          ok = false
-        end
-      end
-      return false if ok != true
-
-      Builtins.foreach(toremove) do |p|
-        if ok == true && (Pkg.PkgDelete(p) != true)
-          Builtins.y2error("Package %1 delete failed: %2", p, Pkg.LastError)
-          ok = false
-        end
-      end
-
-      ok
-    end
-
-    def DoInstallAndRemoveInt(toinstall, toremove)
-      toinstall = deep_copy(toinstall)
-      toremove = deep_copy(toremove)
-      Builtins.y2debug("toinstall: %1, toremove: %2", toinstall, toremove)
-      return false if !PackageLock.Check
-
-      EnsureTargetInit()
-      EnsureSourceInit()
-      ok = true
-
-      Yast.import "Label"
-      Yast.import "Popup"
-      Yast.import "PackagesUI"
-
-      # licenses: #35250
-      licenses = Pkg.PkgGetLicensesToConfirm(toinstall)
-      if Ops.greater_than(Builtins.size(licenses), 0)
-        rt_licenses_l = Builtins.maplist(licenses) do |p, l|
-          if Mode.commandline
-            Builtins.sformat("%1\n%2", p, l)
-          else
-            Builtins.sformat("<p><b>%1</b></p>\n%2", p, l)
-          end
-        end
-
-        accepted = false
-
-        if Mode.commandline
-          # print the licenses
-          CommandLine.Print(Builtins.mergestring(rt_licenses_l, "\n"))
-          # print the question
-          CommandLine.Print(_("Do you accept this license agreement?"))
-
-          accepted = !CommandLine.YesNo
-        else
-          accepted = !Popup.AnyQuestionRichText(
-            # popup heading, with rich text widget and Yes/No buttons
-            _("Do you accept this license agreement?"),
-            Builtins.mergestring(rt_licenses_l, "\n"),
-            70,
-            20,
-            Label.YesButton,
-            Label.NoButton,
-            :focus_none
-          )
-        end
-
-        Builtins.y2milestone("Licenses accepted: %1", accepted)
-
-        if !accepted
-          Builtins.y2milestone("License not accepted: %1", toinstall)
-          @last_op_canceled = true
-          return false
-        end
-
-        # mark licenses as confirmed
-        Builtins.foreach(licenses) { |p, _l| Pkg.PkgMarkLicenseConfirmed(p) }
-        @last_op_canceled = false
-      end
-
-      return false if !SelectPackages(toinstall, toremove)
-
-      if !Pkg.PkgSolve(false)
-        Builtins.y2error("Package solve failed: %1", Pkg.LastError)
-
-        # error message, after pressing [OK] the package manager is displayed
-        Report.Error(
-          _(
-            "There are unresolved dependencies which need\nto be solved manually in the software manager."
-          )
-        )
-
-        # disable repomanagement during installation
-        repomgmt = !Mode.installation
-        # start the package selector
-        ret = PackagesUI.RunPackageSelector(
-          "enable_repo_mgr" => repomgmt, "mode" => :summaryMode
-        )
-
-        Builtins.y2internal("Package selector returned: %1", ret)
-
-        # do not fix the system
-        return false if [:cancel, :close].include?(ret)
-      end
-
-      # is a package or a patch selected for installation?
-      any_to_install = Pkg.IsAnyResolvable(:package, :to_install) ||
-        Pkg.IsAnyResolvable(:patch, :to_install)
-
-      # [int successful, list failed, list remaining, list srcremaining, list update_messages]
-      result = Pkg.PkgCommit(0)
-      Builtins.y2debug("PkgCommit: %1", result)
-      if result.nil? || Ops.get_list(result, 1, []) != []
-        Builtins.y2error(
-          "Package commit failed: %1",
-          Ops.get_list(result, 1, [])
-        )
-        return false
-      end
-
-      PackagesUI.show_update_messages(result)
-
-      Builtins.foreach(Ops.get_list(result, 2, [])) do |remaining|
-        if ok == true && Builtins.contains(toinstall, remaining)
-          Builtins.y2error("Package remain: %1", remaining)
-          ok = false
-        end
-      end
-      return false if ok != true
-
-      # Show popup when new kernel was installed
-      # But omit it during installation, one is run at its end.
-      # #25071
-      Kernel.InformAboutKernelChange if !Stage.initial && !Stage.cont
-
-      # a package or a patch was installed, may be that there is a new yast agent
-      if any_to_install
-        # register the new agents
-        SCR.RegisterNewAgents
-      end
-
-      true
-    end
-
-    # Install and remove requested packages
-    # @note The packages are by default installed also with soft dependencies
-    #   (like Recommends or Supplements)
+    # Install and remove requested packages with apt-get
+    # @note Recommends are installed (apt default), like the SUSE version
+    #   installs soft dependencies.
     # @param toinstall [Array<String>] the list of package to install (package names)
     # @param toremove [Array<String>] the list of package to remove (package names)
     # @return [Boolean] `true`` on success, `false` on error
     def DoInstallAndRemove(toinstall, toremove)
-      return false if !PackageLock.Check
+      @last_op_canceled = false
+      install = translate_all(toinstall)
+      remove = translate_all(toremove)
+      return false if install.nil? || remove.nil?
+      return true if install.empty? && remove.empty?
 
-      # the DoInstallAndRemoveInt() call initializes the libzypp internally
-      # but we need initialized libzypp earlier to change the solver settings
-      EnsureTargetInit()
-      EnsureSourceInit()
+      apt_update unless install.all? { |p| PackageAvailable(p) }
 
-      # remember the current solver flags
-      solver_flags = Pkg.GetSolverFlags
+      unless install.empty?
+        return false unless apt_get("install", install)
+      end
+      unless remove.empty?
+        return false unless apt_get("remove", remove)
+      end
 
-      # do not install recommended packages for already installed packages (bnc#445476)
-      Pkg.SetSolverFlags("ignoreAlreadyRecommended" => true)
-
-      ret = DoInstallAndRemoveInt(toinstall, toremove)
-
-      # restore the original flags
-      Pkg.SetSolverFlags(solver_flags)
-
-      ret
+      # a package was installed, may be that there is a new yast agent
+      SCR.RegisterNewAgents unless install.empty?
+      true
     end
 
-    # Is a package available?
+    # Is a package available? (an installable candidate, or a package
+    # providing it)
     # @return true if yes (nil = no package source available)
     def Available(package)
-      EnsureTargetInit()
-      EnsureSourceInit()
+      name = debian_name(package)
+      return false if name.nil?
+      return true if PackageAvailable(name)
 
-      # at least one enabled repository present?
-      if Pkg.SourceGetCurrent(true).empty?
-        # error no source initialized
-        return nil
-      end
-
-      Pkg.IsAvailable(package)
-    end
-
-    def InitRPMQueryBinary
-      return if @_rpm_query_binary_initialized
-
-      # rpmqpack is a way faster
-      if SCR.Read(path(".target.size"), "/usr/bin/rpmqpack") > -1
-        @_rpm_query_binary = "/usr/bin/rpmqpack "
-      # than rpm itself
-      elsif SCR.Read(path(".target.size"), "/usr/bin/rpm") > -1
-        @_rpm_query_binary = "/usr/bin/rpm -q "
-      end
-      # FIXME: else branch if none is installed? critical failure without rpm?
-
-      @_rpm_query_binary_initialized = true
-
-      nil
+      out = bash_output("#{APT_ENV} apt-cache showpkg #{name.shellescape}")
+      reverse = out["stdout"].to_s.split("Reverse Provides:", 2)[1].to_s
+      !reverse.strip.empty?
     end
 
     # Is a package provided in the system? Is there any installed package providing 'package'?
@@ -337,53 +153,44 @@ module Yast
     # @param package [String] name of the package to check if provided
     # @return [Boolean] whether the package is provided in the system or not
     def Installed(package)
-      # This is a most commonly called function and so it's
-      # important that it's fast, especially in the common
-      # case, where all dependencies are satisfied.
-      # Unfortunately, initializing Pkg reads the RPM database...
-      # so we must avoid it.
-      # added --whatprovides due to bug #76181
-      # Use Yast::Execute to prevent false positives (boo#1137992)
-      rpm_command = ["/usr/bin/rpm", "-q", "--whatprovides", package]
-      # We are not raising exceptions in case of return codes different than
-      # 0 or 1. So do not plan to modify the current behavior.
-      output, return_code = Yast::Execute.stdout.on_target!(rpm_command, allowed_exitstatus: 0..1)
-      log.info "Query installed package with '#{rpm_command.join(" ")}' and result #{output}"
+      name = debian_name(package)
+      if name.nil?
+        log.info "Package #{package} has no Debian equivalent: not installed"
+        return false
+      end
+      return true if PackageInstalled(name)
 
-      # return Pkg::IsProvided (package);
-      return_code == 0
+      # virtual package: is it in the Provides of an installed package?
+      out = bash_output("#{APT_ENV} dpkg-query -W -f='${db:Status-Abbrev}|${Provides}\\n' 2>/dev/null")
+      provided = out["stdout"].to_s.each_line.any? do |line|
+        status, provides = line.chomp.split("|", 2)
+        next false unless status.to_s.start_with?("ii")
+
+        provides.to_s.split(",").map { |p| p.strip.split(" ").first }.include?(name)
+      end
+      log.info "Query installed package #{package} (#{name}): provided=#{provided}"
+      provided
     end
 
     # Is a package installed? Checks only the package name in contrast to Installed() function.
     # @return true if yes
     def PackageInstalled(package)
-      InitRPMQueryBinary()
+      name = debian_name(package)
+      return false if name.nil?
 
-      # This is commonly called function and so it's
-      # important that it's fast, especially in the common
-      # case, where all dependencies are satisfied.
-      0 ==
-        Convert.to_integer(
-          SCR.Execute(
-            path(".target.bash"),
-            "#{@_rpm_query_binary} #{package.shellescape}"
-          )
-        )
+      out = bash_output("#{APT_ENV} dpkg-query -W -f='${db:Status-Abbrev}' #{name.shellescape} 2>/dev/null")
+      out["exit"] == 0 && out["stdout"].to_s.start_with?("ii")
     end
 
     # Is a package available? Checks only package name, not list of provides.
     # @return true if yes (nil = no package source available)
     def PackageAvailable(package)
-      EnsureTargetInit()
-      EnsureSourceInit()
+      name = debian_name(package)
+      return false if name.nil?
 
-      # at least one enabled repository present?
-      if Pkg.SourceGetCurrent(true).empty?
-        # error no source initialized
-        return nil
-      end
-
-      Pkg.PkgAvailable(package)
+      out = bash_output("#{APT_ENV} apt-cache policy #{name.shellescape}")
+      candidate = out["stdout"].to_s[/^\s*Candidate:\s*(\S+)/, 1]
+      !candidate.nil? && candidate != "(none)"
     end
 
     # Check if packages are installed
@@ -414,58 +221,11 @@ module Yast
       Package.CheckAndInstallPackagesInteractive(packages)
     end
 
+    # On Debian the kernel modules are shipped with the linux-image-* package:
+    # nothing to install as long as a kernel is installed.
     def InstallKernel(kernel_modules)
-      kernel_modules = deep_copy(kernel_modules)
-      # this function may be responsible for the horrible startup time
-      Builtins.y2milestone("want: %1", kernel_modules)
-      if kernel_modules == []
-        return true # nothing to do
-      end
-
-      # check whether tag "kernel" is provided
-      # do not initialize the package manager if it's not necessary
-      rpm_command = "/usr/bin/rpm -q --whatprovides kernel"
-      Builtins.y2milestone("Starting RPM query: %1", rpm_command)
-      output = Convert.to_map(
-        SCR.Execute(path(".target.bash_output"), rpm_command)
-      )
-      Builtins.y2debug("result of the query: %1", output)
-
-      if Ops.get_integer(output, "exit", -1) == 0
-        packages = Builtins.splitstring(
-          Ops.get_string(output, "stdout", ""),
-          "\n"
-        )
-        packages = Builtins.filter(packages) { |pkg| pkg != "" }
-        Builtins.y2milestone("Packages providing tag 'kernel': %1", packages)
-
-        return true if Ops.greater_than(Builtins.size(packages), 0)
-
-        Builtins.y2milestone("Huh? Kernel is not installed??")
-      else
-        Builtins.y2warning("RPM query failed, quering the package manager...")
-      end
-
-      EnsureTargetInit()
-
-      provides = Pkg.PkgQueryProvides("kernel")
-      Builtins.y2milestone("provides: %1", provides)
-
-      kernels = Builtins.filter(provides) do |l|
-        Ops.get_symbol(l, 1, :NONE) == :BOTH ||
-          Ops.get_symbol(l, 1, :NONE) == Ops.get_symbol(l, 2, :NONE)
-      end
-
-      Builtins.y2error("not exactly one package provides tag kernel") if Builtins.size(kernels) != 1
-
-      kernel = Ops.get_string(kernels, [0, 0], "none")
-      packs = [kernel]
-
-      EnsureSourceInit() if !Pkg.IsProvided(kernel)
-
-      # TODO: for 9.2, we always install all packages, but
-      # we could only install those really needed (#44394)
-      InstallAll(packs)
+      log.info "InstallKernel(#{kernel_modules}): modules come with linux-image, nothing to do"
+      true
     end
 
     publish function: :Available, type: "boolean (string)"
@@ -495,6 +255,51 @@ module Yast
     publish function: :CheckAndInstallPackages, type: "boolean (list <string>)"
     publish function: :CheckAndInstallPackagesInteractive, type: "boolean (list <string>)"
     publish function: :InstallKernel, type: "boolean (list <string>)"
+
+  private
+
+    def bash_output(cmd)
+      SCR.Execute(path(".target.bash_output"), cmd) || {}
+    end
+
+    # @return [Array<String>, nil] nil (and an error report) when a package
+    #   has no Debian equivalent
+    def translate_all(packages)
+      missing = packages.select { |p| debian_name(p).nil? }
+      unless missing.empty?
+        Report.Error(
+          # TRANSLATORS: %s is a list of package names
+          format(_("These packages have no Debian equivalent: %s"), missing.join(", "))
+        )
+        return nil
+      end
+      packages.map { |p| debian_name(p) }.uniq
+    end
+
+    def apt_update
+      return if @apt_updated
+
+      log.info "Running apt-get update"
+      out = bash_output("#{APT_ENV} apt-get -q update 2>&1")
+      log.warn "apt-get update failed: #{out["stdout"]}" if out["exit"] != 0
+      @apt_updated = true
+    end
+
+    # Runs apt-get <action> on packages; output is logged, errors reported.
+    def apt_get(action, packages)
+      cmd = "#{APT_ENV} apt-get -y -q #{action} #{packages.map(&:shellescape).join(" ")} 2>&1"
+      log.info "Running: #{cmd}"
+      out = bash_output(cmd)
+      log.info "apt-get #{action} exit=#{out["exit"]}\n#{out["stdout"]}"
+      return true if out["exit"] == 0
+
+      tail = out["stdout"].to_s.lines.last(15).join
+      Report.Error(
+        # TRANSLATORS: %1 is install/remove, %2 the apt-get output
+        Builtins.sformat(_("apt-get %1 failed:\n%2"), action, tail)
+      )
+      false
+    end
   end
 
   PackageSystem = PackageSystemClass.new
