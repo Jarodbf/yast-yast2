@@ -54,9 +54,10 @@ function check_plugin()
 function check_libyui_plugin()
 {
    # look for libyui plugins in lib and lib64, accept all so versions
+   # (and in the Debian multiarch directory /usr/lib/<triplet>/yui)
    # return 0 if libyui plugin exists
 
-   ls /usr/lib*/yui/libyui-${1}.so.* 2> /dev/null | grep -q .
+   ls /usr/lib*/yui/libyui-${1}.so.* /usr/lib/*/yui/libyui-${1}.so.* 2> /dev/null | grep -q .
    return $?
 }
 
