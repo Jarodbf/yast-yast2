@@ -310,12 +310,14 @@ module Yast
     # It does not report if network is connected.
     # @return true when network service is active
     def IsActive
-      RunSystemCtl("network", "is-active") == 0
+      RunSystemCtl(network_service_name, "is-active") == 0
     end
 
     # Reload or restars the network service.
     def ReloadOrRestart
-      if Stage.initial
+      if ifupdown?
+        ifupdown_reload
+      elsif Stage.initial
         # inst-sys is not running systemd nor sysV init, so systemctl call
         # is not available and service has to be restarted directly
         wicked_restart
@@ -326,13 +328,51 @@ module Yast
 
     # Restarts the network service
     def Restart
-      if Stage.initial
+      if ifupdown?
+        ifupdown_restart
+      elsif Stage.initial
         wicked_restart
       else
         systemctl_restart
       end
 
       nil
+    end
+
+    # Debian port: name of the systemd service of the network backend.
+    # SUSE has a "network" alias to the backend service; Debian has not.
+    #
+    # @return [String]
+    def network_service_name
+      return "network" if Yast2::Systemd::Service.find("network")
+
+      BACKENDS[cached_name] || BACKENDS[current_name] || "network"
+    end
+
+    # Debian port, ifupdown: the ifupdown writer already brought down and up
+    # the interfaces it changed; bring up the remaining "auto" interfaces
+    # and switch the services when the backend changed.
+    def ifupdown_reload
+      EnableDisableNow() if Modified()
+      run_ifupdown("/sbin/ifup", "-a")
+    end
+
+    # Debian port, ifupdown: restart all the interfaces
+    def ifupdown_restart
+      if Systemd.Running
+        RunSystemCtl("networking", "stop")
+        EnableDisableNow()
+        RunSystemCtl("networking", "start")
+      else
+        run_ifupdown("/sbin/ifdown", "-a", "--exclude=lo")
+        run_ifupdown("/sbin/ifup", "-a")
+      end
+    end
+
+    def run_ifupdown(*cmd)
+      ret = SCR.Execute(path(".target.bash_output"), cmd.map(&:shellescape).join(" "))
+      log.info "#{cmd.join(" ")} -> #{ret.inspect}"
+      ret
     end
 
     # This is an old, confusing name for ReloadOrRestart() now
@@ -467,9 +507,9 @@ module Yast
 
     # Restarts network backend using systemctl call
     def systemctl_restart
-      RunSystemCtl("network", "stop")
+      RunSystemCtl(network_service_name, "stop")
       EnableDisableNow()
-      RunSystemCtl("network", "start")
+      RunSystemCtl(network_service_name, "start")
     end
 
     # Restarts or reloads configuration for network backend when
@@ -481,7 +521,7 @@ module Yast
           systemctl_restart
         else
           # reload may be unsupported
-          RunSystemCtl("network", "reload-or-try-restart")
+          RunSystemCtl(network_service_name, "reload-or-try-restart")
         end
       else
         # always stop, it does not hurt if the net was stopped.
