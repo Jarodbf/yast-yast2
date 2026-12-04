@@ -138,8 +138,25 @@ describe Yast::NetworkService do
         context "and no service is linked to the network service" do
           let(:service) { nil }
 
-          it "returns nil" do
-            expect(subject.backend_in_use).to be_nil
+          # Debian port: Debian has no network.service alias
+          before do
+            allow(subject).to receive(:backend_available?).with(:ifupdown).and_return(ifupdown)
+          end
+
+          context "and ifupdown is not installed" do
+            let(:ifupdown) { false }
+
+            it "returns nil" do
+              expect(subject.backend_in_use).to be_nil
+            end
+          end
+
+          context "and ifupdown is installed (Debian)" do
+            let(:ifupdown) { true }
+
+            it "returns :ifupdown" do
+              expect(subject.backend_in_use).to eq(:ifupdown)
+            end
           end
         end
       end

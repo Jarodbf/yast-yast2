@@ -145,8 +145,15 @@ module Yast
     def Read
       return true if @initialized == true
 
-      @Config = ReadConfig(path(".sysconfig.network.config"))
-      @DHCP = ReadConfig(path(".sysconfig.network.dhcp"))
+      if debian?
+        # Debian port: no /etc/sysconfig/network; the DHCP client options
+        # live in the isc-dhcp-client configuration
+        @Config = {}
+        @DHCP = dhclient_conf.read
+      else
+        @Config = ReadConfig(path(".sysconfig.network.config"))
+        @DHCP = ReadConfig(path(".sysconfig.network.dhcp"))
+      end
 
       @Orig_Config = Builtins.eval(@Config)
       @Orig_DHCP = Builtins.eval(@DHCP)
@@ -164,10 +171,30 @@ module Yast
         return true
       end
 
+      if debian?
+        # Debian port: DHCP client options to dhclient.conf; the SUSE network
+        # settings (@Config: WAIT_FOR_INTERFACES...) have no Debian meaning
+        dhclient_conf.write(@DHCP)
+        unless @Config.empty?
+          Builtins.y2milestone("Debian: /etc/sysconfig/network settings not written: %1", @Config)
+        end
+        return true
+      end
+
       WriteConfig(path(".sysconfig.network.dhcp"), @DHCP)
       WriteConfig(path(".sysconfig.network.config"), @Config)
 
       true
+    end
+
+    # Debian port: Debian system (no /etc/sysconfig/network)
+    def debian?
+      File.exist?("/etc/debian_version")
+    end
+
+    def dhclient_conf
+      require "network/debian/dhclient_conf"
+      ::Network::Debian::DhclientConf.new
     end
 
     # Import data
