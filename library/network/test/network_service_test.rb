@@ -157,9 +157,31 @@ describe Yast::NetworkService do
             it "returns :ifupdown" do
               expect(subject.backend_in_use).to eq(:ifupdown)
             end
+
+            context "and networking.service is disabled" do
+              let(:networking) { instance_double("Yast2::Systemd::Service", enabled?: false) }
+
+              before do
+                allow(Yast2::Systemd::Service).to receive(:find).with("networking").and_return(networking)
+              end
+
+              it "returns nil (network services disabled)" do
+                expect(subject.backend_in_use).to be_nil
+              end
+            end
           end
         end
       end
+    end
+  end
+
+  describe "#disable" do
+    # Debian port: Lan.Write calls #disable on every write with the "disabled" backend
+    it "does not fail when the network services are already disabled" do
+      subject.current_name = nil
+      allow(subject).to receive(:Read)
+      expect(subject).to_not receive(:RunSystemCtl)
+      expect { subject.disable }.to_not raise_error
     end
   end
 

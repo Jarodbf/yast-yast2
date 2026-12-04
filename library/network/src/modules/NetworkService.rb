@@ -235,21 +235,26 @@ module Yast
     #
     # NetworkManager is the backend when its service is enabled and ifupdown
     # does not configure any interface besides lo (NetworkManager leaves the
-    # interfaces of /etc/network/interfaces alone). Otherwise ifupdown is the
-    # backend when it is installed. This also works without a running
-    # systemd (containers, chroots).
+    # interfaces of /etc/network/interfaces alone, so it may be enabled next
+    # to ifupdown). Otherwise ifupdown is the backend when it is installed
+    # and networking.service is enabled; with networking.service disabled,
+    # the network services are disabled (nil). Without systemd (containers,
+    # chroots) the services cannot be checked: ifupdown when installed.
     #
     # @return [Symbol, nil]
     def debian_backend_in_use
       nm = Yast2::Systemd::Service.find("NetworkManager")
-      ifupdown = backend_available?(:ifupdown)
-      backend = if nm&.enabled? && !(ifupdown && ifupdown_configures_interfaces?)
+      networking = Yast2::Systemd::Service.find("networking")
+      configured = ifupdown_configures_interfaces?
+      ifupdown = backend_available?(:ifupdown) && (networking.nil? || networking.enabled?)
+      backend = if nm&.enabled? && !configured
         :network_manager
       elsif ifupdown
         :ifupdown
       end
       log.info "Debian backend detection: NetworkManager enabled=#{nm&.enabled?.inspect}, " \
-               "ifupdown installed=#{ifupdown} -> #{backend.inspect}"
+               "networking enabled=#{networking&.enabled?.inspect}, ifupdown configures " \
+               "interfaces=#{configured} -> #{backend.inspect}"
       backend
     end
 
@@ -552,6 +557,10 @@ module Yast
     end
 
     def disable_service(service)
+      # nothing to disable when the network services are already disabled
+      # (Lan.Write calls #disable on every write with the "disabled" backend)
+      return if !service
+
       RunSystemCtl(BACKENDS[service], "disable")
     end
 
