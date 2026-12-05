@@ -113,14 +113,16 @@ module Yast
       end
       Builtins.y2debug("modules=%1", @modules)
 
-      @first = Ops.get(@groups, 0)
-      Builtins.y2debug("first=%1", @first)
-
       # do not show groups containing no modules to the user (#309452)
       @GroupList = Builtins.filter(@GroupList) do |t|
         group = Ops.get_string(t, [0, 0], "")
         Ops.get(@modules, group) != []
       end
+
+      # Debian port: the first group shown is the first non-empty one (the
+      # first group of Desktop.GroupList may have been filtered out above)
+      @first = Ops.get_string(Ops.get(@GroupList, 0), [0, 0])
+      Builtins.y2debug("first=%1", @first)
 
       # GroupList = [`item (`id ("Software"), "Software"), ...]
       UI.ReplaceWidget(
