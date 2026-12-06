@@ -54,7 +54,11 @@ module Yast
       "net-tools-deprecated" => "net-tools",
       "openssh"          => "openssh-server",
       "xorg-x11-Xvnc"    => "tigervnc-standalone-server",
-      "gpg2"             => "gpg"
+      "gpg2"             => "gpg",
+      # time synchronization: systemd-timesyncd is Debian's default service
+      "chrony"           => "systemd-timesyncd",
+      "yast2-ntp-client" => "yast2-ntp-client-deb12",
+      "yast2-country"    => "yast2-country-deb12"
     }.freeze
 
     APT_ENV = "DEBIAN_FRONTEND=noninteractive LC_ALL=C".freeze
