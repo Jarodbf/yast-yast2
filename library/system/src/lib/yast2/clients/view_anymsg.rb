@@ -57,6 +57,16 @@ module Yast
       "/var/log/YaST2/y2log"
     ].freeze
 
+    # [String] Default list of log files on Debian (Debian port): no
+    # /var/log/messages, the system log is the systemd journal (YaST module
+    # "journal"); /var/log/syslog only exists if rsyslog is installed
+    DEBIAN_FILENAMES = [
+      "/var/log/syslog",
+      "/var/log/dpkg.log",
+      "/var/log/apt/history.log",
+      "/var/log/YaST2/y2log"
+    ].freeze
+
     def main
       textdomain "base"
 
@@ -291,8 +301,18 @@ module Yast
     def available_filenames
       return @available_filenames if @available_filenames
 
-      result = filenames_list + DEFAULT_FILENAMES + [arg_filename]
+      result = filenames_list + default_filenames + [arg_filename]
       @available_filenames = result.uniq.compact
+    end
+
+    def default_filenames
+      return DEFAULT_FILENAMES unless debian?
+
+      DEBIAN_FILENAMES.reject { |f| f == "/var/log/syslog" && !::File.exist?(f) }
+    end
+
+    def debian?
+      ::File.exist?("/etc/debian_version")
     end
 
     def arg_filename

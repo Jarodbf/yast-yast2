@@ -91,9 +91,36 @@ describe Yast::ViewAnymsgClient do
       end
 
       it "merge list with default files" do
+        allow(subject).to receive(:debian?).and_return(false)
         expect_to_include(*Yast::ViewAnymsgClient::DEFAULT_FILENAMES)
 
         subject.main
+      end
+
+      context "on Debian" do
+        before do
+          allow(subject).to receive(:debian?).and_return(true)
+          allow(::File).to receive(:exist?).and_call_original
+        end
+
+        it "offers the logs of dpkg, apt and YaST, not /var/log/messages" do
+          allow(::File).to receive(:exist?).with("/var/log/syslog").and_return(false)
+          combobox_items do |items|
+            paths = items.map { |i| i.params[1] }
+            expect(paths).to include("/var/log/dpkg.log", "/var/log/apt/history.log",
+              "/var/log/YaST2/y2log")
+            expect(paths).to_not include("/var/log/messages", "/var/log/syslog")
+          end
+
+          subject.main
+        end
+
+        it "offers /var/log/syslog when rsyslog writes it" do
+          allow(::File).to receive(:exist?).with("/var/log/syslog").and_return(true)
+          expect_to_include("/var/log/syslog")
+
+          subject.main
+        end
       end
 
       it "adds to ComboBox all file from filenames list" do

@@ -58,7 +58,9 @@ module Yast
       # time synchronization: systemd-timesyncd is Debian's default service
       "chrony"           => "systemd-timesyncd",
       "yast2-ntp-client" => "yast2-ntp-client-deb12",
-      "yast2-country"    => "yast2-country-deb12"
+      "yast2-country"    => "yast2-country-deb12",
+      # system log: the systemd journal (no /var/log/messages on Debian)
+      "yast2-journal"    => "yast2-journal-deb12"
     }.freeze
 
     APT_ENV = "DEBIAN_FRONTEND=noninteractive LC_ALL=C".freeze
