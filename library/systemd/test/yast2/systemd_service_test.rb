@@ -79,7 +79,7 @@ module Yast2
       before do
         allow(Yast2::Systemctl).to receive(:execute).with(
           "show  --property=Id,MainPID,Description,LoadState,ActiveState,SubState," \
-          "UnitFileState,UnitFilePreset,FragmentPath,CanReload apparmor.service cups.service"
+          "UnitFileState,UnitFilePreset,FragmentPath,CanReload,Names apparmor.service cups.service"
         ).and_return(systemctl_show)
         allow(Systemd::Service).to receive(:find).with("apparmor", {}).and_return(apparmor_double)
         allow(Systemd::Service).to receive(:find).with("cups", {}).and_return(cups_double)
@@ -99,7 +99,7 @@ module Yast2
         before do
           allow(Systemd::Service).to receive(:new).and_call_original
           allow(Systemd::Service).to receive(:new)
-            .with("cups.service", anything, anything)
+            .with("cups.service", anything, anything, anything)
             .and_return(not_found_double)
         end
 
@@ -124,6 +124,73 @@ module Yast2
         it "retrieve services information in a one-by-one basis" do
           expect(Systemd::Service.find_many(["apparmor", "cups"]))
             .to eq([apparmor_double, cups_double])
+        end
+      end
+
+      # Debian port: fewer systemctl calls, with checks
+      context "when the blocks of 'systemctl show' are not in the order asked" do
+        let(:systemctl_stdout) do
+          File.read(File.join(SYSTEMD_DATA_PATH, "apparmor_and_cups_properties"))
+            .split("\n\n").reverse.join("\n\n")
+        end
+
+        it "retrieve services information in a one-by-one basis" do
+          expect(Systemd::Service.find_many(["apparmor", "cups"]))
+            .to eq([apparmor_double, cups_double])
+        end
+      end
+
+      context "when a name is not a unit name (the '●' of systemctl list-units)" do
+        it "leaves it out and reads the others at once" do
+          expect(Systemd::Service).to_not receive(:find)
+          services = Systemd::Service.find_many(["apparmor", "●", "", "cups"])
+          expect(services.map(&:name)).to eq(["apparmor", "cups"])
+        end
+      end
+
+      context "when some services have no enabled/disabled file state" do
+        let(:systemctl_stdout) do
+          "Id=a.service\nNames=a.service\nLoadState=loaded\nUnitFileState=static\n\n" \
+            "Id=b.service\nNames=b.service\nLoadState=loaded\nUnitFileState=enabled\n\n" \
+            "Id=c.service\nNames=c.service\nLoadState=loaded\nUnitFileState=generated\n\n" \
+            "Id=d.service\nNames=d.service\nLoadState=not-found\nUnitFileState=\n\n" \
+            "Id=e.service\nNames=e.service\nLoadState=loaded\nUnitFileState=enabled-runtime\n"
+        end
+
+        before do
+          allow(Yast2::Systemctl).to receive(:execute)
+            .with(/\Ashow  --property=.* a.service b.service c.service d.service e.service\z/)
+            .and_return(systemctl_show)
+        end
+
+        let(:is_enabled) { OpenStruct.new(stdout: "enabled\n", stderr: "", exit: 0) }
+
+        it "takes UnitFileState when is-enabled gives the same answer, asks the others at once" do
+          expect(Yast2::Systemctl).to receive(:execute)
+            .with("is-enabled c.service").once.and_return(is_enabled)
+          expect_any_instance_of(Systemd::Unit).to_not receive(:command)
+          services = Systemd::Service.find_many(["a", "b", "c", "d", "e"])
+          expect(services.map { |s| [s.name, s.enabled?] })
+            .to eq([["a", false], ["b", true], ["c", true], ["e", true]])
+        end
+
+        context "and 'systemctl is-enabled' gives fewer answers" do
+          let(:is_enabled) { OpenStruct.new(stdout: "", stderr: "", exit: 1) }
+
+          it "asks it on its own" do
+            allow(Yast2::Systemctl).to receive(:execute)
+              .with("is-enabled c.service").and_return(is_enabled)
+            asked = []
+            allow_any_instance_of(Systemd::Unit).to receive(:command) do |unit, name|
+              asked << [unit.unit_name, name]
+              state = { "a" => "static", "c" => "enabled" }.fetch(unit.unit_name, "")
+              OpenStruct.new(stdout: "#{state}\n", stderr: "", exit: 0)
+            end
+            services = Systemd::Service.find_many(["a", "b", "c", "d", "e"])
+            expect(services.map { |s| [s.name, s.enabled?] })
+              .to eq([["a", false], ["b", true], ["c", true], ["e", true]])
+            expect(asked).to eq([["c", "is-enabled"]])
+          end
         end
       end
     end

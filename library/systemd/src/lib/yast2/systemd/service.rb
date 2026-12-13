@@ -107,19 +107,14 @@ module Yast2
         def find_many_at_once(service_names, propmap = UnitPropMap.new)
           return [] if Yast::Stage.initial
 
-          snames = service_names.map { |n| n + UNIT_SUFFIX unless n.end_with?(UNIT_SUFFIX) }
-          snames_s = snames.join(" ")
-          pnames_s = UnitPropMap::DEFAULT.merge(propmap).values.join(",")
-          out = Systemctl.execute("show  --property=#{pnames_s} #{snames_s}")
-          log.error "returned #{out.exit}, #{out.stderr}" unless out.exit.zero? && out.stderr.empty?
-          property_texts = out.stdout.split("\n\n")
-          return [] unless snames.size == property_texts.size
+          snames = service_names.map { |n| n.end_with?(UNIT_SUFFIX) ? n : n + UNIT_SUFFIX }
+          services = read_many(snames, propmap)
+          return [] if services.nil? || services.empty?
 
-          snames.zip(property_texts).each_with_object([]) do |(name, property_text), memo|
-            service = new(name, propmap, property_text)
-            memo << service unless service.not_found?
-          end
+          services.reject(&:not_found?)
         end
+
+      public
 
         # @param service_names [Array<String>] "foo" or "foo.service"
         # @param propmap [Yast2::Systemd::UnitPropMap]

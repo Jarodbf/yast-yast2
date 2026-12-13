@@ -28,9 +28,12 @@ module Yast2
 
       # @param systemd_unit [Yast2::Systemd::Unit]
       # @param property_text [String,nil] if provided, use it instead of calling `systemctl show`
-      def initialize(systemd_unit, property_text)
+      # @param enabled_state [String,nil] if provided, use it instead of
+      #   calling `systemctl is-enabled`
+      def initialize(systemd_unit, property_text, enabled_state = nil)
         super()
         self[:systemd_unit] = systemd_unit
+        @enabled_state = enabled_state
         if property_text.nil?
           raw_output   = load_systemd_properties
           self[:raw]   = raw_output.stdout
@@ -72,6 +75,9 @@ module Yast2
         # real status of the service.
         if SUPPORTED_STATES.include?(unit_file_state)
           state_name_enabled?(unit_file_state)
+        elsif @enabled_state
+          # already read for many units at once (Service.find_many)
+          state_name_enabled?(@enabled_state)
         else
           # Check for exit code of `systemctl is-enabled systemd_unit.name` ; additionally
           # test the stdout of the command for valid values when the service is enabled

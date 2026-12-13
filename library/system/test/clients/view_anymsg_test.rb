@@ -115,6 +115,26 @@ describe Yast::ViewAnymsgClient do
           subject.main
         end
 
+        it "leaves out the missing files of an old list; a missing default becomes the first non-empty log" do
+          allow(Yast::SCR).to receive(:Read).with(path(".target.string"), "/var/lib/YaST2/filenames")
+            .and_return("/var/log/boot.log\n*/var/log/messages\n/var/log/YaST2/y2log\n")
+          allow(::File).to receive(:exist?).with("/var/log/syslog").and_return(false)
+          allow(::File).to receive(:exist?).with("/var/log/boot.log").and_return(true)
+          allow(::File).to receive(:size?).and_call_original
+          allow(::File).to receive(:size?).with("/var/log/boot.log").and_return(nil)
+          allow(::File).to receive(:size?).with("/var/log/YaST2/y2log").and_return(100)
+          allow(::File).to receive(:exist?).with("/var/log/messages").and_return(false)
+          allow(::File).to receive(:exist?).with("/var/log/YaST2/y2log").and_return(true)
+          combobox_items do |items|
+            paths = items.map { |i| i.params[1] }
+            expect(paths).to_not include("/var/log/messages")
+            selected = items.find { |i| i.params[2] == true }
+            expect(selected.params[1]).to eq("/var/log/YaST2/y2log")
+          end
+
+          subject.main
+        end
+
         it "offers /var/log/syslog when rsyslog writes it" do
           allow(::File).to receive(:exist?).with("/var/log/syslog").and_return(true)
           expect_to_include("/var/log/syslog")
@@ -124,6 +144,8 @@ describe Yast::ViewAnymsgClient do
       end
 
       it "adds to ComboBox all file from filenames list" do
+        # the files do not exist: SUSE keeps them, Debian leaves them out
+        allow(subject).to receive(:debian?).and_return(false)
         filenames = ["/tmp/test", "/tmp/lest"]
         expect(Yast::SCR).to receive(:Read).with(path(".target.string"), "/var/lib/YaST2/filenames")
           .and_return(filenames.join("\n"))
@@ -149,6 +171,8 @@ describe Yast::ViewAnymsgClient do
       end
 
       it "strips the leading * and mark item as default" do
+        # the files do not exist: SUSE keeps them, Debian leaves them out
+        allow(subject).to receive(:debian?).and_return(false)
         filenames = ["/tmp/test", "*/tmp/lest"]
         expect(Yast::SCR).to receive(:Read).with(path(".target.string"), "/var/lib/YaST2/filenames")
           .and_return(filenames.join("\n"))

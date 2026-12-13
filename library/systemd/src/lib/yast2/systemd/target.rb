@@ -72,7 +72,12 @@ module Yast2
 
         # @param propmap [Yast2::Systemd::UnitPropMap]
         def all(propmap = {})
-          targets = Systemctl.target_units.map do |target_unit_name|
+          names = Systemctl.target_units
+          # Debian port: one systemctl call for all of them (see Unit.read_many)
+          targets = read_many(names, PROPMAP.merge(propmap)) unless Yast::Stage.initial
+          return targets.reject(&:not_found?) if targets
+
+          targets = names.map do |target_unit_name|
             find(target_unit_name, propmap)
           end
           targets.compact

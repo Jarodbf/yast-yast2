@@ -301,8 +301,20 @@ module Yast
     def available_filenames
       return @available_filenames if @available_filenames
 
-      result = filenames_list + default_filenames + [arg_filename]
+      result = listed_filenames + default_filenames + [arg_filename]
       @available_filenames = result.uniq.compact
+    end
+
+    # The files of /var/lib/YaST2/filenames
+    #
+    # Debian port: without the missing ones. A list written by an older
+    # version holds the SUSE files (/var/log/messages, /var/log/boot.log)
+    # that Debian does not have, with /var/log/messages as the default: the
+    # module opened on "File not found."
+    def listed_filenames
+      return filenames_list unless debian?
+
+      filenames_list.select { |f| ::File.exist?(f) }
     end
 
     def default_filenames
@@ -343,6 +355,12 @@ module Yast
       return @default_filename = available_filenames.first unless default_line
 
       @default_filename = default_line[1..-1].strip
+      # Debian port: a default that does not exist (SUSE's /var/log/messages)
+      # is replaced by the first log with content (/var/log/boot.log is empty)
+      if debian? && !::File.exist?(@default_filename)
+        @default_filename = available_filenames.find { |f| ::File.size?(f) } || available_filenames.first
+      end
+      @default_filename
     end
 
     def combobox_items

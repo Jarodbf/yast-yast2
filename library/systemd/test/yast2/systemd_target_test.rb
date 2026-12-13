@@ -46,6 +46,54 @@ module Yast2
         expect(targets).not_to include(nil)
         targets.each { |s| expect(s.unit_type).to eq("target") }
       end
+
+      # Debian port: one systemctl call for all of them
+      context "when systemctl shows them all at once" do
+        let(:show) do
+          "Id=graphical.target\nNames=graphical.target default.target\nLoadState=loaded\n" \
+            "UnitFileState=static\nAllowIsolate=yes\n\n" \
+            "Id=basic.target\nNames=basic.target\nLoadState=loaded\nUnitFileState=static\n" \
+            "AllowIsolate=no\n"
+        end
+
+        before do
+          allow(Yast2::Systemctl).to receive(:target_units)
+            .and_return(["graphical.target", "blockdev@.target", "basic.target"])
+        end
+
+        context "with an instance name" do
+          let(:name) { "blockdev@dev-disk-by\\x2duuid-3A9B\\x2d4861.target" }
+
+          it "quotes it for the shell" do
+            allow(Yast2::Systemctl).to receive(:target_units).and_return([name])
+            expect(Yast2::Systemctl).to receive(:execute)
+              .with(/ blockdev@dev-disk-by\\\\x2duuid-3A9B\\\\x2d4861\.target\z/)
+              .and_return(OpenStruct.new(stdout: "Id=#{name}\nNames=\"#{name.gsub("\\", "\\\\\\\\")}\"\n" \
+                "LoadState=loaded\n" \
+                "UnitFileState=static\nAllowIsolate=no\n", stderr: "", exit: 0))
+            expect(Systemd::Target.all.map(&:id)).to eq([name])
+          end
+        end
+
+        it "reads them with one 'systemctl show', leaving out the templates" do
+          expect(Yast2::Systemctl).to receive(:execute)
+            .with(/\Ashow  --property=Id,.*,AllowIsolate,Names graphical.target basic.target\z/)
+            .once.and_return(OpenStruct.new(stdout: show, stderr: "", exit: 0))
+          expect_any_instance_of(Systemd::Unit).to_not receive(:command)
+          targets = Systemd::Target.all
+          expect(targets.map { |t| [t.name, t.allow_isolate?, t.enabled?] })
+            .to eq([["graphical", true, false], ["basic", false, false]])
+        end
+
+        it "reads them one by one when the answer does not match the names" do
+          allow(Yast2::Systemctl).to receive(:execute).with(/\Ashow  --property=/)
+            .and_return(OpenStruct.new(stdout: show.split("\n\n").first, stderr: "", exit: 0))
+          expect(Systemd::Target).to receive(:find).with("graphical.target", {}).and_return(:g)
+          expect(Systemd::Target).to receive(:find).with("blockdev@.target", {}).and_return(nil)
+          expect(Systemd::Target).to receive(:find).with("basic.target", {}).and_return(:b)
+          expect(Systemd::Target.all).to eq([:g, :b])
+        end
+      end
     end
 
     describe "methods not supported for target units" do
