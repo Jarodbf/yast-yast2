@@ -42,6 +42,34 @@ describe Yast2::Systemd::SocketFinder do
     )
   end
 
+  context "with dashes in the unit names" do
+    let(:systemctl_result) do
+      OpenStruct.new(
+        exit:   0,
+        stdout: "Id=systemd-networkd.socket\nTriggers=systemd-networkd.service\n\n" \
+                "Id=zz-yast-sock.socket\nTriggers=zz-yast-sock.service\n"
+      )
+    end
+
+    before do
+      allow(Yast::Execute).to receive(:on_target).and_return(
+        "UNIT FILE                       STATE    VENDOR PRESET\n" \
+        "systemd-journald@.socket        static   -\n" \
+        "systemd-networkd.socket         disabled enabled\n" \
+        "zz-yast-sock.socket             disabled enabled\n"
+      )
+      allow(Yast2::Systemctl).to receive(:execute)
+        .with("show --property Id,Triggers systemd-networkd.socket zz-yast-sock.socket")
+        .and_return(systemctl_result)
+    end
+
+    it "finds their socket (template sockets left out)" do
+      socket = double("socket")
+      expect(Yast2::Systemd::Socket).to receive(:find).with("zz-yast-sock").and_return(socket)
+      expect(finder.for_service("zz-yast-sock")).to eq(socket)
+    end
+  end
+
   describe "#for_service" do
     let(:socket) { double("socket") }
 

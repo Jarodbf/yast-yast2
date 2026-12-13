@@ -73,8 +73,9 @@ module Yast2
 
         lines = result.stdout.lines.map(&:chomp)
         @sockets_map = lines.each_slice(3).each_with_object({}) do |(id_str, triggers_str, _), memo|
-          id = id_str[/Id=(\w+).socket/, 1]
-          triggers = triggers_str[/Triggers=(\w+).service/, 1]
+          # unit names may have dashes ("systemd-networkd.socket"): "\w+" missed them
+          id = id_str.to_s[/\AId=(\S+)\.socket\z/, 1]
+          triggers = triggers_str.to_s[/\ATriggers=(\S+?)\.service(\s|\z)/, 1]
           memo[triggers] = id if triggers && id
         end
       end
@@ -100,8 +101,10 @@ module Yast2
           stdout: :capture
         )
         output.lines.each_with_object([]) do |name, memo|
-          socket_name = name[/\A(\w+.socket)/, 1]
-          memo << socket_name if socket_name
+          # with dashes ("systemd-networkd.socket"); not templates ("foo@.socket"),
+          # "systemctl show" refuses them and the whole map would be lost
+          socket_name = name[/\A(\S+\.socket)\s/, 1]
+          memo << socket_name if socket_name && !socket_name.include?("@")
         end
       end
     end
